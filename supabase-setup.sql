@@ -10,6 +10,7 @@ create table if not exists public.businesses (
   about      text not null default '' check (char_length(about) <= 280),
   hours      text not null default '' check (char_length(hours) <= 60),
   phone      text not null default '' check (char_length(phone) <= 30),
+  address    text not null default '' check (char_length(address) <= 120),
   is_open    boolean not null default true,
   is_live    boolean not null default false,
   lat        double precision not null check (lat between -90 and 90),
@@ -20,6 +21,8 @@ create table if not exists public.businesses (
 
 -- New in version 2: listings start hidden until a reviewer approves them
 alter table public.businesses add column if not exists approved boolean not null default false;
+-- New in version 3: optional street address
+alter table public.businesses add column if not exists address text not null default '' check (char_length(address) <= 120);
 
 create index if not exists businesses_lat_lng_idx on public.businesses (lat, lng);
 
@@ -39,7 +42,7 @@ language sql security definer stable set search_path = public as $$
 $$;
 
 -- 3. Server-side guard. Owners can never approve themselves.
---    Changing the name, photos, description, hours or phone sends a listing back for review.
+--    Changing the name, photos, description, hours, phone or address sends a listing back for review.
 --    Moving the spot, opening or closing, and live location updates do not.
 create or replace function public.guard_business() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -56,6 +59,7 @@ begin
      or new.about is distinct from old.about
      or new.hours is distinct from old.hours
      or new.phone is distinct from old.phone
+     or new.address is distinct from old.address
      or new.media is distinct from old.media then
     new.approved = false;
   else

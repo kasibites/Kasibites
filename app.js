@@ -68,6 +68,7 @@ function cleanRow(r) {
   return {
     id: r.user_id, name: r.name.slice(0, 60), category: CATS.indexOf(r.category) >= 0 ? r.category : CATS[0],
     about: String(r.about || "").slice(0, 280), hours: String(r.hours || "").slice(0, 60), phone: String(r.phone || "").slice(0, 30),
+    address: String(r.address || "").slice(0, 120),
     open: !!r.is_open, live: !!r.is_live, approved: !!r.approved, media: m, lat: r.lat, lng: r.lng, updatedAt: Date.parse(r.updated_at) || 0
   };
 }
@@ -162,6 +163,7 @@ function card(b) {
   var stale = b.live && b.updatedAt && (Date.now() - b.updatedAt > 30 * 60000);
   var facts = [];
   if (b.hours) facts.push(h("span", null, "Hours: " + b.hours));
+  if (b.address) facts.push(h("span", null, "Address: " + b.address));
   if (b.phone) facts.push(h("span", null, "Phone: " + b.phone));
   if (b.live) facts.push(h("span", { class: stale ? "" : "live" }, stale ? "Last seen " + ago(b.updatedAt) : "Live location · " + ago(b.updatedAt)));
   return h("li", { class: "biz" + (b.open ? "" : " closed") },
@@ -170,7 +172,9 @@ function card(b) {
     h("p", { class: "meta" }, b.category + " · " + fmtDist(b.d) + " away"),
     b.about ? h("p", { class: "about" }, b.about) : null,
     facts.length ? h("div", { class: "facts" }, facts) : null,
-    h("div", { class: "acts" }, h("a", { href: "https://www.google.com/maps/search/?api=1&query=" + b.lat + "," + b.lng, target: "_blank", rel: "noopener noreferrer" }, "Directions")),
+    h("div", { class: "acts" },
+      h("a", { href: "https://www.google.com/maps/dir/?api=1&destination=" + b.lat + "," + b.lng, target: "_blank", rel: "noopener noreferrer" }, "Directions"),
+      b.address ? h("a", { href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(b.address), target: "_blank", rel: "noopener noreferrer" }, "View on Google Maps") : null),
     reportBox(b)
   );
 }
@@ -274,6 +278,7 @@ function collect(quiet) {
   return {
     user_id: user.id, name: name, category: $("#bCat").value, about: $("#bAbout").value.trim().slice(0, 280),
     hours: $("#bHours").value.trim().slice(0, 60), phone: $("#bPhone").value.trim().slice(0, 30),
+    address: $("#bAddress").value.trim().slice(0, 120),
     is_open: $("#bOpen").checked, is_live: $("#bLive").checked, lat: pin.lat, lng: pin.lng, media: media.slice()
   };
 }
@@ -304,7 +309,7 @@ function showApproval(ok) {
   var a = $("#approval"); a.hidden = false;
   a.textContent = ok
     ? "Approved. Customers within 5 km can see your listing."
-    : "Waiting for approval. Customers can't see your listing until it is approved. Changing your name, photos, description, hours or phone sends it for review again.";
+    : "Waiting for approval. Customers can't see your listing until it is approved. Changing your name, photos, description, hours, phone or address sends it for review again.";
 }
 function loadStatus() {
   if (!user) return;
@@ -319,7 +324,7 @@ function loadMine() {
     var b = cleanRow(res.data); if (!b) return;
     formLoaded = true; listed = true; $("#delBtn").hidden = false; showApproval(b.approved);
     $("#bName").value = b.name; $("#bCat").value = b.category; $("#bAbout").value = b.about;
-    $("#bHours").value = b.hours; $("#bPhone").value = b.phone; $("#bOpen").checked = b.open; $("#bLive").checked = b.live;
+    $("#bHours").value = b.hours; $("#bPhone").value = b.phone; $("#bAddress").value = b.address; $("#bOpen").checked = b.open; $("#bLive").checked = b.live;
     media = b.media.slice(); renderMedia();
     pin = { lat: b.lat, lng: b.lng }; renderPin();
   });
@@ -374,6 +379,7 @@ function removeListing(b) {
 function adminCard(b, reps, mode) {
   var facts = [];
   if (b.hours) facts.push(h("span", null, "Hours: " + b.hours));
+  if (b.address) facts.push(h("span", null, "Address: " + b.address));
   if (b.phone) facts.push(h("span", null, "Phone: " + b.phone));
   facts.push(h("span", null, "Spot: " + b.lat.toFixed(4) + ", " + b.lng.toFixed(4)));
   var why = {};

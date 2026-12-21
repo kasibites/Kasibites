@@ -42,7 +42,8 @@ var list = [];                  // businesses within 5 km
 var dataState = "idle";         // idle | loading | ok | error
 var cat = "All", onlyOpen = true;
 var user = null, listed = false, formLoaded = false;
-var pin = null, media = [], toDelete = [];
+var pin = null, media = [], toDelete = [], menu = [];
+var MAXMENU = 12;
 var reqN = 0, refreshTimer = null, chain = Promise.resolve();
 var lastLivePush = 0, lastLivePt = null;
 var isAdmin = false;
@@ -62,6 +63,12 @@ function ago(ts) {
   return Math.round(s / 86400) + " days ago";
 }
 function mediaUrl(path) { return sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl; }
+function cleanMenu(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(function (x) { return x && typeof x.n === "string" && x.n.trim() && typeof x.p === "number" && isFinite(x.p) && x.p >= 0 && x.p <= 99999; })
+    .slice(0, MAXMENU).map(function (x) { return { n: x.n.trim().slice(0, 40), p: Math.round(x.p * 100) / 100 }; });
+}
+function fmtPrice(p) { return "R" + (p % 1 === 0 ? String(p) : p.toFixed(2)); }
 function cleanRow(r) {
   if (!r || typeof r.name !== "string" || typeof r.lat !== "number" || typeof r.lng !== "number") return null;
   var m = Array.isArray(r.media) ? r.media.filter(function (x) { return x && PATH_OK.test(String(x.p)) && (x.t === "i" || x.t === "v"); }).slice(0, MAXMEDIA) : [];
@@ -69,6 +76,7 @@ function cleanRow(r) {
     id: r.user_id, name: r.name.slice(0, 60), category: CATS.indexOf(r.category) >= 0 ? r.category : CATS[0],
     about: String(r.about || "").slice(0, 280), hours: String(r.hours || "").slice(0, 60), phone: String(r.phone || "").slice(0, 30),
     address: String(r.address || "").slice(0, 120),
+    menu: cleanMenu(r.menu),
     open: !!r.is_open, live: !!r.is_live, approved: !!r.approved, media: m, lat: r.lat, lng: r.lng, updatedAt: Date.parse(r.updated_at) || 0
   };
 }
@@ -171,6 +179,7 @@ function card(b) {
     h("div", { class: "bhead" }, h("h3", null, b.name), h("span", { class: "pill " + (b.open ? "on" : "off") }, b.open ? "Open" : "Closed")),
     h("p", { class: "meta" }, b.category + " · " + fmtDist(b.d) + " away"),
     b.about ? h("p", { class: "about" }, b.about) : null,
+    b.menu.length ? h("ul", { class: "menu" }, b.menu.map(function (i) { return h("li", null, h("span", null, i.n), h("b", null, fmtPrice(i.p))); })) : null,
     facts.length ? h("div", { class: "facts" }, facts) : null,
     h("div", { class: "acts" },
       h("a", { href: "https://www.google.com/maps/dir/?api=1&destination=" + b.lat + "," + b.lng, target: "_blank", rel: "noopener noreferrer" }, "Directions"),
@@ -271,14 +280,41 @@ async function addFiles(files) {
     if (listed && collect(true)) save();
   }
 }
+function parsePrice(v) {
+  var n = parseFloat(String(v).replace(",", ".").replace(/[^0-9.]/g, ""));
+  return isFinite(n) && n >= 0 && n <= 99999 ? Math.round(n * 100) / 100 : null;
+}
+function readMenu(quiet) {
+  var out = [];
+  menu.forEach(function (i) {
+    var n = i.n.trim(), p = parsePrice(i.p);
+    if (n && p !== null) out.push({ n: n.slice(0, 40), p: p });
+  });
+  return out.slice(0, MAXMENU);
+}
+function renderMenu() {
+  var box = $("#menuRows"); box.textContent = "";
+  menu.forEach(function (it, i) {
+    box.append(h("div", { class: "mrow" },
+      h("input", { type: "text", maxlength: "40", placeholder: "Kota", "aria-label": "Item " + (i + 1) + " name", value: it.n, oninput: function (e) { it.n = e.target.value; } }),
+      h("span", { class: "rand" }, "R"),
+      h("input", { type: "text", inputmode: "decimal", maxlength: "8", placeholder: "35", "aria-label": "Item " + (i + 1) + " price in rand", value: it.p, oninput: function (e) { it.p = e.target.value; } }),
+      h("button", { type: "button", class: "x", "aria-label": "Remove item " + (i + 1), onclick: function () { menu.splice(i, 1); renderMenu(); } }, "\u00d7")));
+  });
+  $("#addItem").hidden = menu.length >= MAXMENU;
+}
 function collect(quiet) {
   var name = $("#bName").value.trim();
   if (!name) { if (!quiet) $("#saveMsg").textContent = "Add your business name first."; return null; }
   if (!pin) { if (!quiet) $("#saveMsg").textContent = "Tap Use where I am now to set your spot."; return null; }
+  if (!quiet) {
+    var bad = menu.filter(function (i) { return i.n.trim() && parsePrice(i.p) === null; })[0];
+    if (bad) { $("#saveMsg").textContent = "Add a price for " + bad.n.trim() + ", or remove it."; return null; }
+  }
   return {
     user_id: user.id, name: name, category: $("#bCat").value, about: $("#bAbout").value.trim().slice(0, 280),
     hours: $("#bHours").value.trim().slice(0, 60), phone: $("#bPhone").value.trim().slice(0, 30),
-    address: $("#bAddress").value.trim().slice(0, 120),
+    address: $("#bAddress").value.trim().slice(0, 120), menu: readMenu(quiet),
     is_open: $("#bOpen").checked, is_live: $("#bLive").checked, lat: pin.lat, lng: pin.lng, media: media.slice()
   };
 }
@@ -309,7 +345,7 @@ function showApproval(ok) {
   var a = $("#approval"); a.hidden = false;
   a.textContent = ok
     ? "Approved. Customers within 5 km can see your listing."
-    : "Waiting for approval. Customers can't see your listing until it is approved. Changing your name, photos, description, hours, phone or address sends it for review again.";
+    : "Waiting for approval. Customers can't see your listing until it is approved. Changing your name, photos, description, hours, phone, address or menu item names sends it for review again. Changing prices does not.";
 }
 function loadStatus() {
   if (!user) return;
@@ -324,7 +360,7 @@ function loadMine() {
     var b = cleanRow(res.data); if (!b) return;
     formLoaded = true; listed = true; $("#delBtn").hidden = false; showApproval(b.approved);
     $("#bName").value = b.name; $("#bCat").value = b.category; $("#bAbout").value = b.about;
-    $("#bHours").value = b.hours; $("#bPhone").value = b.phone; $("#bAddress").value = b.address; $("#bOpen").checked = b.open; $("#bLive").checked = b.live;
+    $("#bHours").value = b.hours; $("#bPhone").value = b.phone; $("#bAddress").value = b.address; menu = b.menu.map(function (i) { return { n: i.n, p: String(i.p) }; }); renderMenu(); $("#bOpen").checked = b.open; $("#bLive").checked = b.live;
     media = b.media.slice(); renderMedia();
     pin = { lat: b.lat, lng: b.lng }; renderPin();
   });
@@ -334,12 +370,12 @@ function renderMine() {
   gate.hidden = auth.hidden = form.hidden = true;
   if (!configured) { gate.hidden = false; gate.textContent = "Kasibites isn't connected yet. Add your Supabase details to config.js."; return; }
   if (!user) { auth.hidden = false; return; }
-  form.hidden = false; $("#whoEmail").textContent = user.email || "Signed in"; renderMedia(); renderPin();
+  form.hidden = false; $("#whoEmail").textContent = user.email || "Signed in"; renderMedia(); renderMenu(); renderPin();
 }
 function setSession(s) {
   var next = s && s.user ? s.user : null;
   var changed = (next && next.id) !== (user && user.id);
-  if (changed) { formLoaded = false; listed = false; pin = null; media = []; toDelete = []; $("#delBtn").hidden = true; $("#approval").hidden = true; }
+  if (changed) { formLoaded = false; listed = false; pin = null; media = []; toDelete = []; menu = []; renderMenu(); $("#delBtn").hidden = true; $("#approval").hidden = true; }
   user = next; renderMine();
   if (user) loadMine();
   if (changed) checkAdmin();
@@ -381,6 +417,7 @@ function adminCard(b, reps, mode) {
   if (b.hours) facts.push(h("span", null, "Hours: " + b.hours));
   if (b.address) facts.push(h("span", null, "Address: " + b.address));
   if (b.phone) facts.push(h("span", null, "Phone: " + b.phone));
+  if (b.menu.length) facts.push(h("span", null, "Menu: " + b.menu.map(function (i) { return i.n + " " + fmtPrice(i.p); }).join(", ")));
   facts.push(h("span", null, "Spot: " + b.lat.toFixed(4) + ", " + b.lng.toFixed(4)));
   var why = {};
   reps.forEach(function (r) { why[r.reason] = (why[r.reason] || 0) + 1; });
@@ -461,6 +498,12 @@ function init() {
   $("#signUp").onclick = function () { authDo("up"); };
   $("#signOut").onclick = function () { sb.auth.signOut(); };
   $("#mediaIn").addEventListener("change", function (e) { addFiles([].slice.call(e.target.files)); });
+  $("#addItem").onclick = function () {
+    if (menu.length >= MAXMENU) return;
+    menu.push({ n: "", p: "" }); renderMenu();
+    var rows = document.querySelectorAll("#menuRows .mrow"); var last = rows[rows.length - 1];
+    if (last) last.querySelector("input").focus();
+  };
   $("#pinHere").onclick = function () {
     if (!pos) { $("#saveMsg").textContent = "Waiting for your location. Make sure location is on."; return; }
     pin = { lat: pos.lat, lng: pos.lng }; renderPin(); $("#saveMsg").textContent = "Spot set to where you are. Tap Save listing.";
@@ -487,7 +530,7 @@ function init() {
       if (res.error) throw res.error;
       var paths = media.map(function (m) { return m.p; }).concat(toDelete);
       if (paths.length) sb.storage.from(BUCKET).remove(paths).then(function () {}, function () {});
-      media = []; toDelete = []; renderMedia(); listed = false; formLoaded = false; b.hidden = true;
+      media = []; toDelete = []; menu = []; renderMenu(); renderMedia(); listed = false; formLoaded = false; b.hidden = true;
       $("#bLive").checked = false; $("#approval").hidden = true; $("#saveMsg").textContent = "Listing removed."; scheduleRefresh();
     }).catch(function () { $("#saveMsg").textContent = "Couldn't remove it. Try again."; });
   };

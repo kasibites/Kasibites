@@ -11,19 +11,17 @@ create table if not exists public.businesses (
   hours      text not null default '' check (char_length(hours) <= 60),
   phone      text not null default '' check (char_length(phone) <= 30),
   address    text not null default '' check (char_length(address) <= 120),
-  menu       jsonb not null default '[]'::jsonb check (jsonb_typeof(menu) = 'array' and jsonb_array_length(menu) <= 12 and octet_length(menu::text) <= 3000),
   is_open    boolean not null default true,
   is_live    boolean not null default false,
   lat        double precision not null check (lat between -90 and 90),
   lng        double precision not null check (lng between -180 and 180),
-  media      jsonb not null default '[]'::jsonb check (jsonb_typeof(media) = 'array' and jsonb_array_length(media) <= 4),
+  media      jsonb not null default '[]'::jsonb check (jsonb_typeof(media) = 'array' and jsonb_array_length(media) <= 12 and octet_length(media::text) <= 6000),
   updated_at timestamptz not null default now()
 );
 
 -- New in version 2: listings start hidden until a reviewer approves them
 alter table public.businesses add column if not exists approved boolean not null default false;
--- New in version 4: menu items with prices (price changes do not need a new review, item names do)
-alter table public.businesses add column if not exists menu jsonb not null default '[]'::jsonb check (jsonb_typeof(menu) = 'array' and jsonb_array_length(menu) <= 12 and octet_length(menu::text) <= 3000);
+-- New in version 4: each photo can carry a name and price (stored inside media; price edits do not need review)
 -- New in version 3: optional street address
 alter table public.businesses add column if not exists address text not null default '' check (char_length(address) <= 120);
 
@@ -63,9 +61,8 @@ begin
      or new.hours is distinct from old.hours
      or new.phone is distinct from old.phone
      or new.address is distinct from old.address
-     or (select coalesce(jsonb_agg(e->'n'), '[]'::jsonb) from jsonb_array_elements(new.menu) e)
-        is distinct from (select coalesce(jsonb_agg(e->'n'), '[]'::jsonb) from jsonb_array_elements(old.menu) e)
-     or new.media is distinct from old.media then
+     or (select coalesce(jsonb_agg(jsonb_build_array(e->'p', e->'t', e->'n')), '[]'::jsonb) from jsonb_array_elements(new.media) e)
+        is distinct from (select coalesce(jsonb_agg(jsonb_build_array(e->'p', e->'t', e->'n')), '[]'::jsonb) from jsonb_array_elements(old.media) e) then
     new.approved = false;
   else
     new.approved = old.approved;

@@ -2,7 +2,7 @@
 "use strict";
 
 var CFG = window.KASIBITES || {};
-var RADIUS = 5000, MAXMEDIA = 4, MAXVIDEO = 20 * 1024 * 1024, BUCKET = "media";
+var RADIUS = 5000, MAXMEDIA = 12, MAXVIDEO = 20 * 1024 * 1024, BUCKET = "media";
 var CATS = ["Street food", "Takeaway & kota", "Restaurant & café", "Bakery & sweets", "Drinks", "Spaza & groceries"];
 var REASONS = ["Not a food business", "Offensive photos or video", "Wrong location", "Scam or fake", "Other"];
 var EXT = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "video/mp4": "mp4", "video/webm": "webm" };
@@ -42,8 +42,7 @@ var list = [];                  // businesses within 5 km
 var dataState = "idle";         // idle | loading | ok | error
 var cat = "All", onlyOpen = true;
 var user = null, listed = false, formLoaded = false;
-var pin = null, media = [], toDelete = [], menu = [];
-var MAXMENU = 12;
+var pin = null, media = [], toDelete = [];
 var reqN = 0, refreshTimer = null, chain = Promise.resolve();
 var lastLivePush = 0, lastLivePt = null;
 var isAdmin = false;
@@ -63,20 +62,19 @@ function ago(ts) {
   return Math.round(s / 86400) + " days ago";
 }
 function mediaUrl(path) { return sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl; }
-function cleanMenu(raw) {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(function (x) { return x && typeof x.n === "string" && x.n.trim() && typeof x.p === "number" && isFinite(x.p) && x.p >= 0 && x.p <= 99999; })
-    .slice(0, MAXMENU).map(function (x) { return { n: x.n.trim().slice(0, 40), p: Math.round(x.p * 100) / 100 }; });
-}
 function fmtPrice(p) { return "R" + (p % 1 === 0 ? String(p) : p.toFixed(2)); }
 function cleanRow(r) {
   if (!r || typeof r.name !== "string" || typeof r.lat !== "number" || typeof r.lng !== "number") return null;
-  var m = Array.isArray(r.media) ? r.media.filter(function (x) { return x && PATH_OK.test(String(x.p)) && (x.t === "i" || x.t === "v"); }).slice(0, MAXMEDIA) : [];
+  var m = Array.isArray(r.media) ? r.media.filter(function (x) { return x && PATH_OK.test(String(x.p)) && (x.t === "i" || x.t === "v"); }).slice(0, MAXMEDIA).map(function (x) {
+    var o = { p: x.p, t: x.t };
+    if (typeof x.n === "string" && x.n.trim()) o.n = x.n.trim().slice(0, 40);
+    if (typeof x.c === "number" && isFinite(x.c) && x.c >= 0 && x.c <= 99999) o.c = Math.round(x.c * 100) / 100;
+    return o;
+  }) : [];
   return {
     id: r.user_id, name: r.name.slice(0, 60), category: CATS.indexOf(r.category) >= 0 ? r.category : CATS[0],
     about: String(r.about || "").slice(0, 280), hours: String(r.hours || "").slice(0, 60), phone: String(r.phone || "").slice(0, 30),
     address: String(r.address || "").slice(0, 120),
-    menu: cleanMenu(r.menu),
     open: !!r.is_open, live: !!r.is_live, approved: !!r.approved, media: m, lat: r.lat, lng: r.lng, updatedAt: Date.parse(r.updated_at) || 0
   };
 }
@@ -140,10 +138,14 @@ function renderChips() {
 }
 function gallery(b) {
   if (!b.media.length) return null;
-  return h("div", { class: "gal", tabindex: "0", "aria-label": b.name + " photos and videos" }, b.media.map(function (m) {
+  return h("div", { class: "gal", tabindex: "0", "aria-label": b.name + " photos, videos and prices" }, b.media.map(function (m) {
     var src = mediaUrl(m.p);
-    return m.t === "v" ? h("video", { src: src, controls: true, preload: "metadata", playsinline: true }) :
-      h("img", { src: src, alt: b.name, loading: "lazy", onerror: function () { this.remove(); } });
+    var pic = m.t === "v" ? h("video", { src: src, controls: true, preload: "metadata", playsinline: true }) :
+      h("img", { src: src, alt: m.n || b.name, loading: "lazy", onerror: function () { this.closest("figure").remove(); } });
+    var cap = (m.n || m.c !== undefined) ? h("figcaption", null,
+      m.n ? h("span", { class: "pn" }, m.n) : null,
+      m.c !== undefined ? h("b", { class: "pp" }, fmtPrice(m.c)) : null) : null;
+    return h("figure", { class: m.t === "v" ? "pi vid" : "pi" }, pic, cap);
   }));
 }
 function reportBox(b) {
@@ -179,7 +181,6 @@ function card(b) {
     h("div", { class: "bhead" }, h("h3", null, b.name), h("span", { class: "pill " + (b.open ? "on" : "off") }, b.open ? "Open" : "Closed")),
     h("p", { class: "meta" }, b.category + " · " + fmtDist(b.d) + " away"),
     b.about ? h("p", { class: "about" }, b.about) : null,
-    b.menu.length ? h("ul", { class: "menu" }, b.menu.map(function (i) { return h("li", null, h("span", null, i.n), h("b", null, fmtPrice(i.p))); })) : null,
     facts.length ? h("div", { class: "facts" }, facts) : null,
     h("div", { class: "acts" },
       h("a", { href: "https://www.google.com/maps/dir/?api=1&destination=" + b.lat + "," + b.lng, target: "_blank", rel: "noopener noreferrer" }, "Directions"),
@@ -235,8 +236,12 @@ function renderMedia() {
   media.forEach(function (m, i) {
     var src = mediaUrl(m.p);
     g.append(h("div", { class: "mi" },
-      m.t === "v" ? h("video", { src: src, muted: true, preload: "metadata", playsinline: true }) : h("img", { src: src, alt: "Photo " + (i + 1) }),
-      h("button", { type: "button", "aria-label": "Remove file " + (i + 1), onclick: function () { removeMedia(i); } }, "Remove")));
+      h("div", { class: "pic" },
+        m.t === "v" ? h("video", { src: src, muted: true, preload: "metadata", playsinline: true }) : h("img", { src: src, alt: "Photo " + (i + 1) }),
+        h("button", { type: "button", "aria-label": "Remove file " + (i + 1), onclick: function () { removeMedia(i); } }, "Remove")),
+      h("input", { type: "text", maxlength: "40", placeholder: "Name, e.g. Kota", "aria-label": "Name for file " + (i + 1), value: m.n || "", oninput: function (e) { m.n = e.target.value; } }),
+      h("div", { class: "pr" }, h("span", null, "R"),
+        h("input", { type: "text", inputmode: "decimal", maxlength: "8", placeholder: "Price, e.g. 35", "aria-label": "Price in rand for file " + (i + 1), value: m.c === undefined ? "" : String(m.c), oninput: function (e) { m.c = e.target.value; } }))));
   });
   $("#addLbl").hidden = media.length >= MAXMEDIA;
 }
@@ -270,7 +275,7 @@ async function addFiles(files) {
       var path = user.id + "/" + crypto.randomUUID() + "." + EXT[blob.type];
       var up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: blob.type, cacheControl: "31536000", upsert: false });
       if (up.error) throw up.error;
-      media.push({ p: path, t: blob.type.indexOf("video/") === 0 ? "v" : "i" });
+      media.push({ p: path, t: blob.type.indexOf("video/") === 0 ? "v" : "i", n: "", c: "" });
       added = true; renderMedia();
     } catch (e) { msg.textContent = "Couldn't upload that file. Check your connection and try again."; }
   }
@@ -284,38 +289,27 @@ function parsePrice(v) {
   var n = parseFloat(String(v).replace(",", ".").replace(/[^0-9.]/g, ""));
   return isFinite(n) && n >= 0 && n <= 99999 ? Math.round(n * 100) / 100 : null;
 }
-function readMenu(quiet) {
-  var out = [];
-  menu.forEach(function (i) {
-    var n = i.n.trim(), p = parsePrice(i.p);
-    if (n && p !== null) out.push({ n: n.slice(0, 40), p: p });
+function readMedia() {
+  return media.map(function (m) {
+    var o = { p: m.p, t: m.t }, n = String(m.n || "").trim(), c = String(m.c === undefined ? "" : m.c).trim();
+    if (n) o.n = n.slice(0, 40);
+    if (c) { var v = parsePrice(c); if (v !== null) o.c = v; }
+    return o;
   });
-  return out.slice(0, MAXMENU);
-}
-function renderMenu() {
-  var box = $("#menuRows"); box.textContent = "";
-  menu.forEach(function (it, i) {
-    box.append(h("div", { class: "mrow" },
-      h("input", { type: "text", maxlength: "40", placeholder: "Kota", "aria-label": "Item " + (i + 1) + " name", value: it.n, oninput: function (e) { it.n = e.target.value; } }),
-      h("span", { class: "rand" }, "R"),
-      h("input", { type: "text", inputmode: "decimal", maxlength: "8", placeholder: "35", "aria-label": "Item " + (i + 1) + " price in rand", value: it.p, oninput: function (e) { it.p = e.target.value; } }),
-      h("button", { type: "button", class: "x", "aria-label": "Remove item " + (i + 1), onclick: function () { menu.splice(i, 1); renderMenu(); } }, "\u00d7")));
-  });
-  $("#addItem").hidden = menu.length >= MAXMENU;
 }
 function collect(quiet) {
   var name = $("#bName").value.trim();
   if (!name) { if (!quiet) $("#saveMsg").textContent = "Add your business name first."; return null; }
   if (!pin) { if (!quiet) $("#saveMsg").textContent = "Tap Use where I am now to set your spot."; return null; }
   if (!quiet) {
-    var bad = menu.filter(function (i) { return i.n.trim() && parsePrice(i.p) === null; })[0];
-    if (bad) { $("#saveMsg").textContent = "Add a price for " + bad.n.trim() + ", or remove it."; return null; }
+    var bad = media.filter(function (m) { var c = String(m.c === undefined ? "" : m.c).trim(); return c && parsePrice(c) === null; })[0];
+    if (bad) { $("#saveMsg").textContent = "One price isn't a number. Use digits only, like 35 or 15.50."; return null; }
   }
   return {
     user_id: user.id, name: name, category: $("#bCat").value, about: $("#bAbout").value.trim().slice(0, 280),
     hours: $("#bHours").value.trim().slice(0, 60), phone: $("#bPhone").value.trim().slice(0, 30),
-    address: $("#bAddress").value.trim().slice(0, 120), menu: readMenu(quiet),
-    is_open: $("#bOpen").checked, is_live: $("#bLive").checked, lat: pin.lat, lng: pin.lng, media: media.slice()
+    address: $("#bAddress").value.trim().slice(0, 120),
+    is_open: $("#bOpen").checked, is_live: $("#bLive").checked, lat: pin.lat, lng: pin.lng, media: readMedia()
   };
 }
 function save(msg) {
@@ -345,7 +339,7 @@ function showApproval(ok) {
   var a = $("#approval"); a.hidden = false;
   a.textContent = ok
     ? "Approved. Customers within 5 km can see your listing."
-    : "Waiting for approval. Customers can't see your listing until it is approved. Changing your name, photos, description, hours, phone, address or menu item names sends it for review again. Changing prices does not.";
+    : "Waiting for approval. Customers can't see your listing until it is approved. Changing your name, photos, description, hours, phone, address or the names on your photos sends it for review again. Changing prices does not.";
 }
 function loadStatus() {
   if (!user) return;
@@ -360,8 +354,8 @@ function loadMine() {
     var b = cleanRow(res.data); if (!b) return;
     formLoaded = true; listed = true; $("#delBtn").hidden = false; showApproval(b.approved);
     $("#bName").value = b.name; $("#bCat").value = b.category; $("#bAbout").value = b.about;
-    $("#bHours").value = b.hours; $("#bPhone").value = b.phone; $("#bAddress").value = b.address; menu = b.menu.map(function (i) { return { n: i.n, p: String(i.p) }; }); renderMenu(); $("#bOpen").checked = b.open; $("#bLive").checked = b.live;
-    media = b.media.slice(); renderMedia();
+    $("#bHours").value = b.hours; $("#bPhone").value = b.phone; $("#bAddress").value = b.address; $("#bOpen").checked = b.open; $("#bLive").checked = b.live;
+    media = b.media.map(function (m) { return { p: m.p, t: m.t, n: m.n || "", c: m.c === undefined ? "" : String(m.c) }; }); renderMedia();
     pin = { lat: b.lat, lng: b.lng }; renderPin();
   });
 }
@@ -370,12 +364,12 @@ function renderMine() {
   gate.hidden = auth.hidden = form.hidden = true;
   if (!configured) { gate.hidden = false; gate.textContent = "Kasibites isn't connected yet. Add your Supabase details to config.js."; return; }
   if (!user) { auth.hidden = false; return; }
-  form.hidden = false; $("#whoEmail").textContent = user.email || "Signed in"; renderMedia(); renderMenu(); renderPin();
+  form.hidden = false; $("#whoEmail").textContent = user.email || "Signed in"; renderMedia(); renderPin();
 }
 function setSession(s) {
   var next = s && s.user ? s.user : null;
   var changed = (next && next.id) !== (user && user.id);
-  if (changed) { formLoaded = false; listed = false; pin = null; media = []; toDelete = []; menu = []; renderMenu(); $("#delBtn").hidden = true; $("#approval").hidden = true; }
+  if (changed) { formLoaded = false; listed = false; pin = null; media = []; toDelete = []; $("#delBtn").hidden = true; $("#approval").hidden = true; }
   user = next; renderMine();
   if (user) loadMine();
   if (changed) checkAdmin();
@@ -417,7 +411,6 @@ function adminCard(b, reps, mode) {
   if (b.hours) facts.push(h("span", null, "Hours: " + b.hours));
   if (b.address) facts.push(h("span", null, "Address: " + b.address));
   if (b.phone) facts.push(h("span", null, "Phone: " + b.phone));
-  if (b.menu.length) facts.push(h("span", null, "Menu: " + b.menu.map(function (i) { return i.n + " " + fmtPrice(i.p); }).join(", ")));
   facts.push(h("span", null, "Spot: " + b.lat.toFixed(4) + ", " + b.lng.toFixed(4)));
   var why = {};
   reps.forEach(function (r) { why[r.reason] = (why[r.reason] || 0) + 1; });
@@ -498,12 +491,6 @@ function init() {
   $("#signUp").onclick = function () { authDo("up"); };
   $("#signOut").onclick = function () { sb.auth.signOut(); };
   $("#mediaIn").addEventListener("change", function (e) { addFiles([].slice.call(e.target.files)); });
-  $("#addItem").onclick = function () {
-    if (menu.length >= MAXMENU) return;
-    menu.push({ n: "", p: "" }); renderMenu();
-    var rows = document.querySelectorAll("#menuRows .mrow"); var last = rows[rows.length - 1];
-    if (last) last.querySelector("input").focus();
-  };
   $("#pinHere").onclick = function () {
     if (!pos) { $("#saveMsg").textContent = "Waiting for your location. Make sure location is on."; return; }
     pin = { lat: pos.lat, lng: pos.lng }; renderPin(); $("#saveMsg").textContent = "Spot set to where you are. Tap Save listing.";
@@ -530,7 +517,7 @@ function init() {
       if (res.error) throw res.error;
       var paths = media.map(function (m) { return m.p; }).concat(toDelete);
       if (paths.length) sb.storage.from(BUCKET).remove(paths).then(function () {}, function () {});
-      media = []; toDelete = []; menu = []; renderMenu(); renderMedia(); listed = false; formLoaded = false; b.hidden = true;
+      media = []; toDelete = []; renderMedia(); listed = false; formLoaded = false; b.hidden = true;
       $("#bLive").checked = false; $("#approval").hidden = true; $("#saveMsg").textContent = "Listing removed."; scheduleRefresh();
     }).catch(function () { $("#saveMsg").textContent = "Couldn't remove it. Try again."; });
   };
